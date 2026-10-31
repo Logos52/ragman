@@ -193,7 +193,7 @@ export type SaveState = 'saved' | 'saving' | 'dirty' | 'error';
 
 /** The data repo's background commit and push (scripts/sync.mjs); 'off' when the server does not sync. */
 export type SyncState = 'off' | 'idle' | 'pending' | 'syncing' | 'synced' | 'error';
-export interface SyncInfo { state: SyncState; lastAt: string | null; message: string | null; unpushed?: number }
+export interface SyncInfo { state: SyncState; lastAt: string | null; message: string | null; unpushed?: number; stale?: boolean }
 
 export type DataSource =
   | { kind: 'server'; base: string }            // GET/PUT /data/*

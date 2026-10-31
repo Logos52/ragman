@@ -113,7 +113,8 @@ boot() -> persist.load() -> inv in store -> React selectors -> screen
                                                   | 20 s with no save
                                                   v
                      git add (no prices) -> commit -> pull --rebase -> push
-                                                  |
+                                                  |  pull changed inventory.json: stale until a GET of it;
+                                                  |  meanwhile PUT inventory.json answers 409
                footer badge <- GET /data/sync (every 5 s while pending or syncing; once 25 s after a save)
 ```
 
@@ -121,15 +122,16 @@ boot() -> persist.load() -> inv in store -> React selectors -> screen
 
 ## Sync (`scripts/sync.mjs`)
 
-The data repo is committed and pushed in the background so the layout follows Wedge between machines. `vite.config.ts` and `scripts/serve.mjs` both call `createSync({ dir })`, await `start()` before the first request, call `notifySaved()` after every successful PUT (inventory or image), and route `/data/sync` to `handleSyncRequest`. git runs through `execFile` with argument arrays, never a shell string, with `GIT_TERMINAL_PROMPT=0` and a 60 s timeout per command.
+The data repo is committed and pushed in the background so the layout follows Wedge between machines. `vite.config.ts` and `scripts/serve.mjs` both call `createSync({ dir })`, await `start()` before the first request, call `notifySaved()` after every successful PUT (inventory or image), route `/data/sync` to `handleSyncRequest`, and pass every other `/data/*` request through `guardDataRequest` first. git runs through `execFile` with argument arrays, never a shell string, with `GIT_TERMINAL_PROMPT=0` and a 60 s timeout per command.
 
 - **On or off.** Off when `RAGMAN_SYNC=0`, when the data folder is not the top of a git repo (a folder inside another repo does not count), or when the branch has no upstream. The server logs one line saying which.
-- **A sync**, never two at once (a promise chain): `git add -A -- . ':(exclude,icase)*prices*'`; if `git diff --cached --quiet` finds nothing, no commit; else `git commit -m "Layout <ISO time> from <hostname>"`; then `git pull --rebase --autostash`; then `git push` when ahead of the upstream.
+- **A sync**, never two at once (a promise chain): `git add -A -- . ':(exclude,icase)*prices*' ':(exclude)*.tmp'` (the `.tmp` files are the servers' write-then-rename files); if `git diff --cached --quiet` finds nothing, no commit; else `git commit -m "Layout <ISO time> from <hostname>"`; then `git pull --rebase --autostash`; then `git push` when ahead of the upstream.
 - **When.** Once at startup. After a save, when `RAGMAN_SYNC_DELAY_MS` (default 20000) passes with no further save. A save during a running sync schedules another one after it. `POST /data/sync` syncs at once.
-- **State** (`GET /data/sync`, and the body of the inventory PUT): `{ state, lastAt, message, unpushed }`, state one of `off`, `idle`, `pending`, `syncing`, `synced`, `error`; `lastAt` is the last successful sync, `unpushed` is `git rev-list --count @{u}..HEAD`.
+- **State** (`GET /data/sync`, and the body of the inventory PUT): `{ state, lastAt, message, unpushed, stale }`, state one of `off`, `idle`, `pending`, `syncing`, `synced`, `error`; `lastAt` is the last successful sync, `unpushed` is `git rev-list --count @{u}..HEAD`.
 - **Failures.** No network or a rejected push: state `error` with the git message; the local commit stays; the next save or a POST tries again. A rebase conflict: `git rebase --abort`, state `error` with message `conflict: pull by hand`, and no automatic sync until the server restarts or a POST succeeds. Nothing is force-pushed, reset or checked out.
-- **Client.** `persist.ts` `requestSync` (GET or POST) and `SyncWatcher` (reads every 5 s only while pending or syncing, and once 25 s after each save). The store holds `syncState`, `syncAt`, `syncMessage`; `retrySync()` posts. Only the server source syncs; the folder and bundled sources stay `off`.
-- **Limit.** A pull changes the file under an open page, and the page does not reload it. A change pushed from the other machine while a page is open here is overwritten by this page's next save (or ends in a conflict). Reload after switching machines.
+- **A pull under an open page.** Before the pull the sync notes `HEAD`; after it, `git diff --name-only <before> HEAD -- inventory.json`. When that lists the file (the other machine changed the layout), `stale` is set: every open page's copy is old, and its next save would write over the pulled layout. While `stale` is set, `guardDataRequest` answers a PUT of `inventory.json` with 409 and the state; image PUTs still pass. A GET of `inventory.json` (a page reload) clears it. The startup pull sets it too, and the first page load clears it.
+- **Restarts.** `stop()` cancels a waiting sync. The Vite plugin keeps its instance on `globalThis` and, when a dev-server restart runs `configureServer` again, stops the old instance and waits for its running sync before the new one starts, so two instances never run git in the same repo at once.
+- **Client.** `persist.ts` `requestSync` (GET or POST) and `SyncWatcher` (reads every 5 s only while pending or syncing, and once 25 s after each save). The store holds `syncState`, `syncAt`, `syncMessage`, `syncStale`; `retrySync()` posts, and goes back to `error` ("retry: the data server did not answer") when the POST gets no usable answer. A refused save (409) shows the save badge's error and reads the sync state, which sets `syncStale`; while `syncStale` is set the page sends no PUT of `inventory.json` and shows the same save error. Only the server source syncs; the folder and bundled sources stay `off`.
 - **Tests.** `scripts/sync.test.mjs` runs against scratch repos (a bare origin and two clones) under `SYNC_TEST_DIR` or the system temp folder. Vitest starts a Vite server too, so `vite.config.ts` leaves the data server out when `VITEST` is set, and `npm run shots` runs its server with `RAGMAN_SYNC=0`.
 
 ## Builds

@@ -4,7 +4,7 @@ Newest first. The public demo at logos52.github.io/ragman shows these under Patc
 
 ## 2026-10-31
 
-- Data sync: the private app commits and pushes the data repo about 20 seconds after the last save, so the layout follows you to another machine. The footer shows SYNCED with the time, PUSHING, PUSH FAILED with a retry, or CONFLICT when a pull needs doing by hand. The public demo does not sync.
+- Data sync: the private app commits and pushes the data repo about 20 seconds after the last save, so the layout follows you to another machine. The footer shows SYNCED with the time, PUSHING, PUSH FAILED with a retry, or CONFLICT when a pull needs doing by hand. When a pull brings a layout change from the other machine, the footer shows NEWER LAYOUT · RELOAD and saves are refused until the page reloads, so the old copy in the page cannot write over the new one. The public demo does not sync.
 
 ## 2026-10-30
 

@@ -6,7 +6,7 @@ import { createServer } from 'node:http';
 import { createReadStream, existsSync, mkdirSync, statSync, writeFileSync, renameSync } from 'node:fs';
 import { dirname, extname, join, normalize, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createSync, handleSyncRequest } from './sync.mjs';
+import { createSync, guardDataRequest, handleSyncRequest } from './sync.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const dist = resolve(here, '../dist');
@@ -38,6 +38,7 @@ createServer((req, res) => {
     if (rel === 'sync') { handleSyncRequest(sync, req, res); return; }
     const ok = rel === 'inventory.json' || rel.startsWith('images/') || rel.startsWith('images\\');
     if (!ok) { res.statusCode = 404; res.end('not found'); return; }
+    if (guardDataRequest(sync, rel, req, res)) return;
     const file = join(data, rel);
     if (req.method === 'PUT') {
       const chunks = [];

@@ -6,7 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createSync } from './sync.mjs';
+import { createSync, guardDataRequest } from './sync.mjs';
 
 const base = process.env.SYNC_TEST_DIR ?? tmpdir();
 mkdirSync(base, { recursive: true });
@@ -78,12 +78,15 @@ describe('scripts/sync.mjs', () => {
     mkdirSync(join(w.a, 'images'), { recursive: true });
     writeFileSync(join(w.a, 'images', 'Old-Prices.png'), 'never\n');
     writeFileSync(join(w.a, 'images', 'shirt.png'), 'ok\n');
+    writeFileSync(join(w.a, 'inventory.json.tmp'), 'half written\n');
+    writeFileSync(join(w.a, 'images', 'shirt.png.tmp'), 'half written\n');
     const s = make(w.a);
     await s.start();
     expect(s.state().state).toBe('synced');
     const tracked = git(w.a, 'ls-files');
     expect(tracked).toContain('images/shirt.png');
     expect(tracked).not.toMatch(/prices/i);
+    expect(tracked).not.toMatch(/\.tmp$/m); // the servers' write-then-rename files
     expect(git(w.origin, 'ls-tree', '-r', '--name-only', 'main')).not.toMatch(/prices/i);
     expect(existsSync(join(w.a, 'x.prices.txt'))).toBe(true); // left in place, untracked
   });
@@ -184,5 +187,99 @@ describe('scripts/sync.mjs', () => {
     const noUp = make(lone);
     await noUp.start();
     expect(noUp.state().state).toBe('off');
+  });
+
+  it('a pull that changes inventory.json marks it stale until a page reads it', async () => {
+    const s = make(w.a);
+    await s.start();
+    expect(s.state().stale).toBe(false);
+
+    // B changes only an image: the open page's copy of inventory.json is still current
+    mkdirSync(join(w.b, 'images'), { recursive: true });
+    writeFileSync(join(w.b, 'images', 'hat.png'), 'b\n');
+    git(w.b, 'add', '-A'); git(w.b, 'commit', '-q', '-m', 'b image'); git(w.b, 'push', '-q');
+    await s.syncNow();
+    expect(s.state().stale).toBe(false);
+    expect(s.refusesWrite()).toBe(false);
+
+    // B changes the layout: A's open page is now old, and its next save would write over B's layout
+    writeFileSync(join(w.b, 'inventory.json'), '{\n  "a": 1,\n  "b": "b side"\n}\n');
+    git(w.b, 'add', '-A'); git(w.b, 'commit', '-q', '-m', 'b layout'); git(w.b, 'push', '-q');
+    mkdirSync(join(w.a, 'images'), { recursive: true });
+    writeFileSync(join(w.a, 'images', 'shoe.png'), 'a\n'); // A's save that starts the sync
+    const st = await s.syncNow();
+    expect(st.state).toBe('synced');
+    expect(st.stale).toBe(true);
+    expect(readFileSync(join(w.a, 'inventory.json'), 'utf8')).toContain('b side');
+
+    // the server refuses the old page's PUT of inventory.json, and lets images through
+    const answered = [];
+    const req = (method) => ({ method, resume() {} });
+    const res = () => ({ statusCode: 0, body: '', setHeader() {}, end(b) { this.body = b; answered.push(this); } });
+    expect(guardDataRequest(s, 'images/x.png', req('PUT'), res())).toBe(false);
+    const refused = res();
+    expect(guardDataRequest(s, 'inventory.json', req('PUT'), refused)).toBe(true);
+    expect(refused.statusCode).toBe(409);
+    expect(JSON.parse(refused.body).stale).toBe(true);
+
+    // a GET of inventory.json (the reload) clears it
+    expect(guardDataRequest(s, 'inventory.json', req('GET'), res())).toBe(false);
+    expect(s.state().stale).toBe(false);
+    expect(guardDataRequest(s, 'inventory.json', req('PUT'), res())).toBe(false);
+    expect(answered).toHaveLength(1);
+  });
+
+  it('a save that arrives during a running sync schedules one more sync after it', async () => {
+    const s = make(w.a);
+    await s.start();
+    writeFileSync(join(w.a, 'inventory.json'), '{\n  "a": 11,\n  "b": 2\n}\n');
+    const first = s.syncNow();
+    while (s.state().state !== 'syncing') await new Promise((r) => setTimeout(r, 1));
+    writeFileSync(join(w.a, 'inventory.json'), '{\n  "a": 12,\n  "b": 2\n}\n');
+    s.notifySaved(); // must not start a second git run beside the first
+    expect(s.state().state).toBe('syncing');
+    await first;
+    expect(s.state().state).toBe('pending');
+    await new Promise((r) => setTimeout(r, 80));
+    await s.idle();
+    expect(s.state().state).toBe('synced');
+    // the second write is pushed, whether the first sync's add caught it or the second sync did
+    expect(git(w.a, 'show', 'HEAD:inventory.json')).toContain('12');
+    expect(git(w.a, 'rev-parse', 'HEAD')).toBe(git(w.origin, 'rev-parse', 'main'));
+  });
+
+  it('reads the quiet period from RAGMAN_SYNC_DELAY_MS, and ignores a value that is not a number', async () => {
+    const fast = createSync({ dir: w.a, env: { ...env, RAGMAN_SYNC_DELAY_MS: '40' }, log: quiet, host: 'test-host' });
+    await fast.start();
+    writeFileSync(join(w.a, 'inventory.json'), '{\n  "a": 21,\n  "b": 2\n}\n');
+    fast.notifySaved();
+    await new Promise((r) => setTimeout(r, 120));
+    await fast.idle();
+    expect(fast.state().state).toBe('synced');
+    expect(count(w.origin, 'main')).toBe(2);
+    fast.stop();
+
+    const bad = createSync({ dir: w.a, env: { ...env, RAGMAN_SYNC_DELAY_MS: 'soon' }, log: quiet, host: 'test-host' });
+    await bad.start();
+    writeFileSync(join(w.a, 'inventory.json'), '{\n  "a": 22,\n  "b": 2\n}\n');
+    bad.notifySaved();
+    await new Promise((r) => setTimeout(r, 120));
+    expect(bad.state().state).toBe('pending'); // the 20 s default, not 0
+    bad.stop();
+    expect(bad.state().state).toBe('idle');
+    expect(count(w.origin, 'main')).toBe(2);
+  });
+
+  it('stop cancels a pending sync (a dev-server restart)', async () => {
+    const s = make(w.a);
+    await s.start();
+    writeFileSync(join(w.a, 'inventory.json'), '{\n  "a": 31,\n  "b": 2\n}\n');
+    s.notifySaved();
+    s.stop();
+    await new Promise((r) => setTimeout(r, 80));
+    await s.idle();
+    expect(count(w.a)).toBe(1);
+    s.notifySaved();
+    expect(s.state().state).toBe('idle');
   });
 });

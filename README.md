@@ -35,7 +35,7 @@ npm run shots        # Playwright proof: refs/proof/*.png at 1440 and 390, perf.
 
 The dev and production servers refuse any path containing `prices` or `..`, and only `inventory.json`, `images/*` and `sync` are reachable. Every mutation is in memory; the file is written in the background and the footer badge shows the save state.
 
-Both servers also commit and push the data repo, so the layout follows you between machines. At startup they commit any uncommitted changes, pull with rebase and push. After each save they wait for a quiet period, then do the same again. Files whose name contains `prices` are never staged, and nothing is ever force-pushed.
+Both servers also commit and push the data repo, so the layout follows you between machines. At startup they commit any uncommitted changes, pull with rebase and push. After each save they wait for a quiet period, then do the same again. Files whose name contains `prices`, and leftover `.tmp` files, are never staged, and nothing is ever force-pushed.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
@@ -52,8 +52,7 @@ Sync is off, with one line in the server log saying why, when `RAGMAN_SYNC=0`, w
 | `PUSHING` | a sync is running |
 | `PUSH FAILED · RETRY` | git failed (no network, push rejected); the commit stays local, and the next save or RETRY tries again |
 | `CONFLICT · PULL BY HAND` | the pull hit a conflict; the rebase was undone and automatic syncs stop. Pull in the data folder by hand, then restart the server and reload the page |
-
-The page does not reload the file after a pull. If the other machine pushed a change while this page was open, reload before you change anything, or the next save writes this page's copy over it.
+| `NEWER LAYOUT · RELOAD` | a pull brought a change to `inventory.json` from the other machine. The server refuses this page's saves until it reloads, so the page cannot write its old copy over that change. RELOAD reloads the page; changes made since the pull are lost |
 
 Data helpers, run from this folder with `python -I`:
 

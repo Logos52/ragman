@@ -19,6 +19,8 @@ export interface InventoryState {
   syncState: SyncState;
   syncAt: string | null;
   syncMessage: string | null;
+  /** True when a pull brought a newer inventory.json than this page has: the server refuses its saves until a reload. */
+  syncStale: boolean;
   /** The stash/archive view's current filters (UI state, not persisted). */
   filters: Filters;
   /** Which stash location the right column shows, and whether Archive is shown instead. */

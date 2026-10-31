@@ -5,6 +5,9 @@
 //   await sync.start();          // before the first request: commit, pull --rebase, push
 //   sync.notifySaved();          // after every successful PUT: sync after a quiet period
 //   handleSyncRequest(sync, req, res)   // GET /data/sync (state), POST /data/sync (sync now)
+//   sync.noteRead();             // after every GET of inventory.json: the page now has the file on disk
+//   sync.refusesWrite()          // true when a pull changed inventory.json and no page has read it since:
+//                                // the server answers a PUT of inventory.json with 409 (STALE_MESSAGE)
 //
 // git runs through execFile with argument arrays, never a shell string. Nothing whose name contains
 // "prices" is ever staged. Nothing is ever force-pushed, reset or checked out.
@@ -13,9 +16,11 @@ import { existsSync, realpathSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { resolve } from 'node:path';
 
-const ADD_ARGS = ['add', '-A', '--', '.', ':(exclude,icase)*prices*'];
+// The servers write <file>.tmp and rename it; a leftover .tmp file is never staged either.
+const ADD_ARGS = ['add', '-A', '--', '.', ':(exclude,icase)*prices*', ':(exclude)*.tmp'];
 const CONFLICT = 'conflict: pull by hand';
 const TIMEOUT_MS = 60_000;
+export const STALE_MESSAGE = 'a pull brought a newer inventory.json: reload the page';
 
 /** Run git in `dir`. Resolves { code, out, err }; never rejects. */
 function git(dir, env, args) {
@@ -48,8 +53,8 @@ export function createSync(opts) {
   const log = opts.log ?? ((line) => console.log(line));
   const host = opts.host ?? hostname();
 
-  /** @type {{ state: 'off'|'idle'|'pending'|'syncing'|'synced'|'error', lastAt: string|null, message: string|null, unpushed: number }} */
-  const st = { state: 'idle', lastAt: null, message: null, unpushed: 0 };
+  /** @type {{ state: 'off'|'idle'|'pending'|'syncing'|'synced'|'error', lastAt: string|null, message: string|null, unpushed: number, stale: boolean }} */
+  const st = { state: 'idle', lastAt: null, message: null, unpushed: 0, stale: false };
   let enabled = false;
   let blocked = false;       // a rebase conflict stops automatic syncs until a manual sync succeeds
   let timer = null;
@@ -92,6 +97,7 @@ export function createSync(opts) {
     };
     const cerr = await commitChanges();
     if (cerr) return fail(cerr);
+    const before = await run(['rev-parse', 'HEAD']);
     const pull = await run(['pull', '--rebase', '--autostash', '-q']);
     if (pull.code !== 0) {
       if (await rebaseInProgress()) {
@@ -100,6 +106,12 @@ export function createSync(opts) {
         return fail(CONFLICT);
       }
       return fail(gitMessage(pull, 'pull'));
+    }
+    // A pull that changed inventory.json makes every open page's copy old: its next save would write over
+    // the other machine's layout. Refuse those saves until a page reads the file again.
+    if (before.code === 0) {
+      const changed = await run(['diff', '--name-only', before.out, 'HEAD', '--', 'inventory.json']);
+      if (changed.code === 0 && changed.out !== '') st.stale = true;
     }
     if ((await unpushedCount()) > 0) {
       const push = await run(['push', '-q']);
@@ -161,10 +173,34 @@ export function createSync(opts) {
       return this.state();
     },
     state() { return { ...st }; },
+    /** A page read inventory.json, so its copy is the file on disk. */
+    noteRead() { st.stale = false; },
+    /** True while a PUT of inventory.json would write over a layout that a pull brought in. */
+    refusesWrite() { return st.stale; },
     /** Wait for the running and queued syncs (tests). */
     idle() { return chain; },
-    stop() { if (timer) clearTimeout(timer); timer = null; enabled = false; },
+    /** No more syncs from this instance (server close, dev-server restart). A running sync finishes. */
+    stop() { if (timer) clearTimeout(timer); timer = null; enabled = false; again = false; if (st.state === 'pending') st.state = 'idle'; },
   };
+}
+
+/**
+ * Call before serving any /data/<rel> request other than sync. A GET of inventory.json marks the file read.
+ * A PUT of inventory.json after a pull changed it (and before any page read it) is answered 409 with the
+ * state as JSON, so an old page cannot write over the pulled layout. Returns true when it answered.
+ */
+export function guardDataRequest(sync, rel, req, res) {
+  if (rel !== 'inventory.json') return false;
+  if (req.method === 'GET') { sync.noteRead(); return false; }
+  if (req.method === 'PUT' && sync.refusesWrite()) {
+    req.resume(); // drain the body
+    res.statusCode = 409;
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store');
+    res.end(JSON.stringify(sync.state()));
+    return true;
+  }
+  return false;
 }
 
 /** GET returns the state as JSON; POST syncs now and returns the state after it. */

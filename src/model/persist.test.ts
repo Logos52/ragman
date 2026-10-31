@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { asSyncInfo, Saver, SyncWatcher } from './persist';
-import { clockTime } from '../ui/primitives/SyncBadge';
+import { clockTime, fullTime } from '../ui/primitives/SyncBadge';
 import { fixture } from './test/fixture';
 import type { SaveState, SyncInfo } from './types';
 
@@ -92,7 +92,8 @@ describe('SyncWatcher', () => {
 
   it('accepts only a known sync state from the server', () => {
     expect(asSyncInfo({ state: 'synced', lastAt: '2026-10-31T05:04:00.000Z', message: null, unpushed: 0 }))
-      .toEqual({ state: 'synced', lastAt: '2026-10-31T05:04:00.000Z', message: null, unpushed: 0 });
+      .toEqual({ state: 'synced', lastAt: '2026-10-31T05:04:00.000Z', message: null, unpushed: 0, stale: false });
+    expect(asSyncInfo({ state: 'synced', stale: true })?.stale).toBe(true);
     expect(asSyncInfo({ state: 'done' })).toBeNull();
     expect(asSyncInfo('<html>')).toBeNull();
     expect(asSyncInfo(null)).toBeNull();
@@ -105,5 +106,12 @@ describe('clockTime', () => {
     expect(clockTime(d.toISOString())).toBe('09:04');
     expect(clockTime(null)).toBe('');
     expect(clockTime('not a time')).toBe('');
+  });
+
+  it('the tooltip time is local, not the UTC ISO string', () => {
+    const d = new Date(2026, 9, 31, 9, 4);
+    expect(fullTime(d.toISOString())).toBe(d.toLocaleString());
+    expect(fullTime(null)).toBe('');
+    expect(fullTime('not a time')).toBe('');
   });
 });

@@ -1,5 +1,5 @@
-import { beforeEach, describe, expect, it } from 'vitest';
-import { adoptInventory, getStore } from './store';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { adoptInventory, getStore, useInventory } from './store';
 import { fixture } from './test/fixture';
 import type { GridRef } from './types';
 
@@ -136,5 +136,53 @@ describe('store: EFT features', () => {
     expect(getStore().effectivePlace('tee')).toMatchObject({ kind: 'panel', in: 'filson', panel: 'Main' });
     getStore().setTaskStatus('pack', 'completed');
     expect(getStore().inv?.tasks.find((t) => t.id === 'next')?.status).toBe('active');
+  });
+});
+
+describe('store: data repo sync (server source)', () => {
+  const json = (body: unknown, status = 200) =>
+    new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  it('a retry with no answer from the server goes back to the error badge', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('Failed to fetch'); }));
+    adoptInventory(fixture(), { kind: 'server', base: '/data' });
+    useInventory.setState({ syncState: 'error', syncMessage: 'push: rejected' });
+    const p = getStore().retrySync();
+    expect(getStore().syncState).toBe('syncing');
+    await p;
+    expect(getStore().syncState).toBe('error');
+    expect(getStore().syncMessage).toBe('retry: the data server did not answer');
+  });
+
+  it('a retry that answers applies the server state', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init?: RequestInit) =>
+      json({ state: init?.method === 'POST' ? 'synced' : 'error', lastAt: '2026-10-31T05:04:00.000Z', message: null, unpushed: 0 })));
+    adoptInventory(fixture(), { kind: 'server', base: '/data' });
+    await getStore().retrySync();
+    expect(getStore().syncState).toBe('synced');
+    expect(getStore().syncAt).toBe('2026-10-31T05:04:00.000Z');
+  });
+
+  it('a save refused after a pull marks the page old (syncStale) and the save as failed', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      const stale = { state: 'synced', lastAt: null, message: null, unpushed: 0, stale: true };
+      if (url.endsWith('/inventory.json') && init?.method === 'PUT') return json(stale, 409);
+      return json(stale);
+    }));
+    adoptInventory(fixture(), { kind: 'server', base: '/data' });
+    useInventory.setState({ syncStale: false });
+    await getStore().saveNow();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(getStore().saveState).toBe('error');
+    expect(getStore().saveError).toMatch(/newer inventory\.json/);
+    expect(getStore().syncStale).toBe(true);
+
+    // once the page knows, it stops sending saves the server would refuse
+    const puts = () => vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method === 'PUT').length;
+    const sent = puts();
+    await getStore().saveNow();
+    expect(puts()).toBe(sent);
+    expect(getStore().saveState).toBe('error');
   });
 });

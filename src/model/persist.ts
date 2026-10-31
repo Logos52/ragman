@@ -56,6 +56,9 @@ export function bundledImageUrls(): Record<string, string> {
 
 /* ---------------- writing ---------------- */
 
+/** The save error while a pull has made the page's copy of inventory.json old (server answer 409). */
+export const STALE_SAVE = 'save refused: a pull brought a newer inventory.json, reload the page';
+
 /** Write the file. The server answers with its sync state, returned here (null for other sources). */
 export async function writeInventory(source: DataSource, text: string): Promise<SyncInfo | null> {
   if (source.kind === 'bundled') return null; // the public build never saves
@@ -63,6 +66,7 @@ export async function writeInventory(source: DataSource, text: string): Promise<
     const res = await fetch(`${source.base}/inventory.json`, {
       method: 'PUT', headers: { 'Content-Type': 'application/json; charset=utf-8' }, body: text,
     });
+    if (res.status === 409) throw new Error(STALE_SAVE);
     if (!res.ok) throw new Error(`save failed: HTTP ${res.status}`);
     if (!(res.headers.get('Content-Type') ?? '').includes('json')) return null;
     try { return asSyncInfo(await res.json()); } catch { return null; }
@@ -107,6 +111,7 @@ export function asSyncInfo(x: unknown): SyncInfo | null {
     lastAt: typeof o.lastAt === 'string' ? o.lastAt : null,
     message: typeof o.message === 'string' ? o.message : null,
     unpushed: typeof o.unpushed === 'number' ? o.unpushed : 0,
+    stale: o.stale === true,
   };
 }
 

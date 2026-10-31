@@ -30,7 +30,7 @@ import * as M from './engine/moves';
 import * as S from './engine/structure';
 import {
   bundledImageUrls, canPickFolder, hasPermission, IS_PUBLIC, loadBundled, loadFolder, loadServer, pickFolder,
-  recallHandle, rememberHandle, requestSync, saveImage as persistImage, Saver, SERVER_BASE, SyncWatcher, writeInventory,
+  recallHandle, rememberHandle, requestSync, saveImage as persistImage, Saver, SERVER_BASE, STALE_SAVE, SyncWatcher, writeInventory,
 } from './persist';
 
 declare global { interface Window { __ragmanPerf?: { name: string; ms: number }[] } }
@@ -148,11 +148,15 @@ export const useInventory = create<RagmanStore>()((set, get) => {
     syncWatcher?.stop();
     syncWatcher = source.kind !== 'server' ? null : new SyncWatcher(
       () => requestSync(source.base),
-      (info) => set({ syncState: info.state, syncAt: info.lastAt, syncMessage: info.message }),
+      (info) => set({ syncState: info.state, syncAt: info.lastAt, syncMessage: info.message, syncStale: info.stale === true }),
     );
     saver = source.kind === 'bundled' ? null : new Saver(
       async (text) => {
-        const info = await writeInventory(source, text);
+        // The server would refuse it (409): a pull made this page's copy old. Do not send it.
+        if (get().syncStale) throw new Error(STALE_SAVE);
+        let info;
+        try { info = await writeInventory(source, text); }
+        catch (e) { void syncWatcher?.refresh(); throw e; } // a refused save: read why (a pull made this page old)
         syncWatcher?.afterSave();
         syncWatcher?.apply(info);
       },
@@ -164,7 +168,7 @@ export const useInventory = create<RagmanStore>()((set, get) => {
     set({
       inv, source, loadError: null, saveState: 'saved', saveError: null, undoDepth: 0, openWindows: [],
       stashLocation: inv.settings.locations[0] ?? '', showArchive: false,
-      syncState: 'off', syncAt: null, syncMessage: null,
+      syncState: 'off', syncAt: null, syncMessage: null, syncStale: false,
     });
     void syncWatcher?.refresh();
     void images.probeAvatar();
@@ -175,7 +179,7 @@ export const useInventory = create<RagmanStore>()((set, get) => {
 
   return {
     inv: null, source: null, loadError: null, saveState: 'saved', saveError: null,
-    syncState: 'off', syncAt: null, syncMessage: null,
+    syncState: 'off', syncAt: null, syncMessage: null, syncStale: false,
     filters: { categories: new Set<string>(), search: '', sort: 'name' },
     stashLocation: '', showArchive: false, openWindows: [], undoDepth: 0, imagesTick: 0,
 
@@ -210,7 +214,10 @@ export const useInventory = create<RagmanStore>()((set, get) => {
       const source = get().source;
       if (source?.kind !== 'server' || !syncWatcher) return;
       set({ syncState: 'syncing' });
-      syncWatcher.apply(await requestSync(source.base, 'POST'));
+      const info = await requestSync(source.base, 'POST');
+      // No answer (server stopped, non-2xx, not JSON): back to the error badge so RETRY stays on screen.
+      if (!info) { set({ syncState: 'error', syncMessage: 'retry: the data server did not answer' }); return; }
+      syncWatcher.apply(info);
     },
     async saveImage(relPath, blob) {
       const source = get().source;

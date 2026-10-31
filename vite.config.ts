@@ -3,7 +3,7 @@ import react from '@vitejs/plugin-react';
 import { createReadStream, existsSync, mkdirSync, statSync, writeFileSync, renameSync } from 'node:fs';
 import { dirname, extname, join, normalize, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createSync, handleSyncRequest } from './scripts/sync.mjs';
+import { createSync, guardDataRequest, handleSyncRequest, type Sync } from './scripts/sync.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -27,7 +27,12 @@ function dataServer(): Plugin {
   return {
     name: 'ragman-data-server',
     async configureServer(server) {
+      // A dev-server restart (r key, config edit) runs this again with a fresh config module. Stop the
+      // previous instance and wait for its running sync, so two never run git in the same repo at once.
+      const g = globalThis as { __ragmanSync?: Sync };
+      if (g.__ragmanSync) { g.__ragmanSync.stop(); await g.__ragmanSync.idle(); }
       const sync = createSync({ dir: root });
+      g.__ragmanSync = sync;
       await sync.start(); // commit, pull and push once before the first request
       server.middlewares.use('/data', (req, res, next) => {
         let url: string;
@@ -40,6 +45,7 @@ function dataServer(): Plugin {
         const file = join(root, rel);
         const ok = rel === 'inventory.json' || rel.startsWith('images/') || rel.startsWith('images\\');
         if (!ok) { res.statusCode = 404; res.end('not found'); return; }
+        if (guardDataRequest(sync, rel, req, res)) return;
         if (req.method === 'GET' || req.method === 'HEAD') {
           if (!existsSync(file) || statSync(file).isDirectory()) { res.statusCode = 404; res.end('not found'); return; }
           res.setHeader('Content-Type', mime[extname(file).toLowerCase()] ?? 'application/octet-stream');
