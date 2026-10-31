@@ -2,6 +2,10 @@
 
 Newest first. The public demo at logos52.github.io/ragman shows these under Patch notes in the top bar.
 
+## 2026-10-31
+
+- Data sync: the private app commits and pushes the data repo about 20 seconds after the last save, so the layout follows you to another machine. The footer shows SYNCED with the time, PUSHING, PUSH FAILED with a retry, or CONFLICT when a pull needs doing by hand. The public demo does not sync.
+
 ## 2026-10-30
 
 - Public demo: the app now publishes itself to logos52.github.io/ragman on every push, with a demo inventory shaped like the real one (same counts, footprints, loadouts and tasks) but with made-up names, generic colours and no photos.

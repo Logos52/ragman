@@ -5,7 +5,7 @@
  */
 import type {
   Cell, Cells, DataSource, DropTarget, EffectivePlace, Filters, FitResult, GridRef, GridView, Inventory, Item, ItemPatch,
-  Loadout, Panel, SaveState, SortMode, SplitResult, Task, WeightSummary, LoadoutPlace,
+  Loadout, Panel, SaveState, SortMode, SyncState, SplitResult, Task, WeightSummary, LoadoutPlace,
 } from './types';
 
 export interface InventoryState {
@@ -15,6 +15,10 @@ export interface InventoryState {
   loadError: string | null;   // set when no source can be opened or the file is unreadable
   saveState: SaveState;
   saveError: string | null;
+  /** The data repo sync (server source only): state, last successful sync (ISO), last git message. */
+  syncState: SyncState;
+  syncAt: string | null;
+  syncMessage: string | null;
   /** The stash/archive view's current filters (UI state, not persisted). */
   filters: Filters;
   /** Which stash location the right column shows, and whether Archive is shown instead. */
@@ -34,6 +38,8 @@ export interface InventoryActions {
   openFolder(): Promise<void>;
   /** Force a save now (used by the "retry" on the not-saved badge). */
   saveNow(): Promise<void>;
+  /** Commit, pull and push the data repo now (the retry on the push failed badge). */
+  retrySync(): Promise<void>;
   /** Save a pasted image; returns the path relative to images/ (e.g. "photos/<slug>.png"). */
   saveImage(relPath: string, blob: Blob): Promise<string>;
 

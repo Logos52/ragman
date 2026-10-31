@@ -191,6 +191,10 @@ export interface WeightSummary {
 
 export type SaveState = 'saved' | 'saving' | 'dirty' | 'error';
 
+/** The data repo's background commit and push (scripts/sync.mjs); 'off' when the server does not sync. */
+export type SyncState = 'off' | 'idle' | 'pending' | 'syncing' | 'synced' | 'error';
+export interface SyncInfo { state: SyncState; lastAt: string | null; message: string | null; unpushed?: number }
+
 export type DataSource =
   | { kind: 'server'; base: string }            // GET/PUT /data/*
   | { kind: 'folder'; handle: FileSystemDirectoryHandle } // File System Access API

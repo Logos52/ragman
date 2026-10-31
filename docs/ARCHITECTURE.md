@@ -14,6 +14,7 @@ Vite + React 18 + TypeScript + zustand. No router, no CSS framework, no UI libra
 | `src/ui/*` | React components; one folder per screen region |
 | `src/styles/*` | design tokens and global CSS; see `docs/DESIGN.md` |
 | `scripts/serve.mjs` | standalone tiny server for a production build pointed at a ragman-data clone |
+| `scripts/sync.mjs` | the data repo's commit, pull and push after saves; used by both servers |
 | `scripts/shots.mjs` | Playwright screenshots of every view in every state, desktop and phone |
 
 ## Rules the code enforces
@@ -106,9 +107,30 @@ Panel sizes, slot lists and attachments are edited in the tool, never by hand in
 boot() -> persist.load() -> inv in store -> React selectors -> screen
                ^                                  |
                +---- debounced persist.save() <---+ (every mutation)
+                              |
+                              v  PUT /data/inventory.json (answers with the sync state)
+                     server writes the file -> sync.notifySaved()
+                                                  | 20 s with no save
+                                                  v
+                     git add (no prices) -> commit -> pull --rebase -> push
+                                                  |
+               footer badge <- GET /data/sync (every 5 s while pending or syncing; once 25 s after a save)
 ```
 
 `effectivePlace(id)` = `loadouts[active].placements[id] ?? items[id].home`; an attached item resolves to its parent's place. Grids are derived from effective places on demand (`gridView`) and memoised per `inv` reference.
+
+## Sync (`scripts/sync.mjs`)
+
+The data repo is committed and pushed in the background so the layout follows Wedge between machines. `vite.config.ts` and `scripts/serve.mjs` both call `createSync({ dir })`, await `start()` before the first request, call `notifySaved()` after every successful PUT (inventory or image), and route `/data/sync` to `handleSyncRequest`. git runs through `execFile` with argument arrays, never a shell string, with `GIT_TERMINAL_PROMPT=0` and a 60 s timeout per command.
+
+- **On or off.** Off when `RAGMAN_SYNC=0`, when the data folder is not the top of a git repo (a folder inside another repo does not count), or when the branch has no upstream. The server logs one line saying which.
+- **A sync**, never two at once (a promise chain): `git add -A -- . ':(exclude,icase)*prices*'`; if `git diff --cached --quiet` finds nothing, no commit; else `git commit -m "Layout <ISO time> from <hostname>"`; then `git pull --rebase --autostash`; then `git push` when ahead of the upstream.
+- **When.** Once at startup. After a save, when `RAGMAN_SYNC_DELAY_MS` (default 20000) passes with no further save. A save during a running sync schedules another one after it. `POST /data/sync` syncs at once.
+- **State** (`GET /data/sync`, and the body of the inventory PUT): `{ state, lastAt, message, unpushed }`, state one of `off`, `idle`, `pending`, `syncing`, `synced`, `error`; `lastAt` is the last successful sync, `unpushed` is `git rev-list --count @{u}..HEAD`.
+- **Failures.** No network or a rejected push: state `error` with the git message; the local commit stays; the next save or a POST tries again. A rebase conflict: `git rebase --abort`, state `error` with message `conflict: pull by hand`, and no automatic sync until the server restarts or a POST succeeds. Nothing is force-pushed, reset or checked out.
+- **Client.** `persist.ts` `requestSync` (GET or POST) and `SyncWatcher` (reads every 5 s only while pending or syncing, and once 25 s after each save). The store holds `syncState`, `syncAt`, `syncMessage`; `retrySync()` posts. Only the server source syncs; the folder and bundled sources stay `off`.
+- **Limit.** A pull changes the file under an open page, and the page does not reload it. A change pushed from the other machine while a page is open here is overwritten by this page's next save (or ends in a conflict). Reload after switching machines.
+- **Tests.** `scripts/sync.test.mjs` runs against scratch repos (a bare origin and two clones) under `SYNC_TEST_DIR` or the system temp folder. Vitest starts a Vite server too, so `vite.config.ts` leaves the data server out when `VITEST` is set, and `npm run shots` runs its server with `RAGMAN_SYNC=0`.
 
 ## Builds
 

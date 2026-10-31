@@ -30,7 +30,7 @@ import * as M from './engine/moves';
 import * as S from './engine/structure';
 import {
   bundledImageUrls, canPickFolder, hasPermission, IS_PUBLIC, loadBundled, loadFolder, loadServer, pickFolder,
-  recallHandle, rememberHandle, saveImage as persistImage, Saver, SERVER_BASE, writeInventory,
+  recallHandle, rememberHandle, requestSync, saveImage as persistImage, Saver, SERVER_BASE, SyncWatcher, writeInventory,
 } from './persist';
 
 declare global { interface Window { __ragmanPerf?: { name: string; ms: number }[] } }
@@ -47,6 +47,7 @@ const PERF_CAP = 500;
 
 const undoRing = new UndoRing<Inventory>(10);
 let saver: Saver | null = null;
+let syncWatcher: SyncWatcher | null = null;
 let images: ImageResolver | null = null;
 /** Set by the store initialiser so adoptInventory() can reach adopt(). */
 let adoptHook: ((raw: Inventory, source: DataSource, eol?: Eol) => void) | null = null;
@@ -144,8 +145,17 @@ export const useInventory = create<RagmanStore>()((set, get) => {
       onChange: () => set((s) => ({ imagesTick: s.imagesTick + 1 })),
     });
     saver?.cancel();
+    syncWatcher?.stop();
+    syncWatcher = source.kind !== 'server' ? null : new SyncWatcher(
+      () => requestSync(source.base),
+      (info) => set({ syncState: info.state, syncAt: info.lastAt, syncMessage: info.message }),
+    );
     saver = source.kind === 'bundled' ? null : new Saver(
-      (text) => writeInventory(source, text),
+      async (text) => {
+        const info = await writeInventory(source, text);
+        syncWatcher?.afterSave();
+        syncWatcher?.apply(info);
+      },
       () => get().inv,
       (saveState, saveError) => set({ saveState, saveError }),
       500, eol,
@@ -154,7 +164,9 @@ export const useInventory = create<RagmanStore>()((set, get) => {
     set({
       inv, source, loadError: null, saveState: 'saved', saveError: null, undoDepth: 0, openWindows: [],
       stashLocation: inv.settings.locations[0] ?? '', showArchive: false,
+      syncState: 'off', syncAt: null, syncMessage: null,
     });
+    void syncWatcher?.refresh();
     void images.probeAvatar();
   }
   adoptHook = adopt;
@@ -163,6 +175,7 @@ export const useInventory = create<RagmanStore>()((set, get) => {
 
   return {
     inv: null, source: null, loadError: null, saveState: 'saved', saveError: null,
+    syncState: 'off', syncAt: null, syncMessage: null,
     filters: { categories: new Set<string>(), search: '', sort: 'name' },
     stashLocation: '', showArchive: false, openWindows: [], undoDepth: 0, imagesTick: 0,
 
@@ -193,6 +206,12 @@ export const useInventory = create<RagmanStore>()((set, get) => {
       }
     },
     async saveNow() { await saver?.flush(true); },
+    async retrySync() {
+      const source = get().source;
+      if (source?.kind !== 'server' || !syncWatcher) return;
+      set({ syncState: 'syncing' });
+      syncWatcher.apply(await requestSync(source.base, 'POST'));
+    },
     async saveImage(relPath, blob) {
       const source = get().source;
       if (!source) throw new Error('no data source');

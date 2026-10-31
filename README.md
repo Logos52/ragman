@@ -33,7 +33,27 @@ npm run typecheck
 npm run shots        # Playwright proof: refs/proof/*.png at 1440 and 390, perf.json, tests.txt
 ```
 
-The dev and production servers refuse any path containing `prices` or `..`, and only `inventory.json` and `images/*` are reachable. Every mutation is in memory; the file is written in the background and the footer badge shows the save state.
+The dev and production servers refuse any path containing `prices` or `..`, and only `inventory.json`, `images/*` and `sync` are reachable. Every mutation is in memory; the file is written in the background and the footer badge shows the save state.
+
+Both servers also commit and push the data repo, so the layout follows you between machines. At startup they commit any uncommitted changes, pull with rebase and push. After each save they wait for a quiet period, then do the same again. Files whose name contains `prices` are never staged, and nothing is ever force-pushed.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `RAGMAN_DATA` | `../ragman-data` | the data folder |
+| `RAGMAN_SYNC` | on | `0` turns the commit and push off |
+| `RAGMAN_SYNC_DELAY_MS` | `20000` | quiet time after the last save before a sync |
+
+Sync is off, with one line in the server log saying why, when `RAGMAN_SYNC=0`, when the data folder is not the top of a git repo, or when its branch has no upstream. The footer shows the sync state right of the save badge:
+
+| Footer | Meaning |
+| --- | --- |
+| nothing | sync is off, or a sync is waiting for the quiet period |
+| `SYNCED 12:04` | the last sync finished at that local time |
+| `PUSHING` | a sync is running |
+| `PUSH FAILED · RETRY` | git failed (no network, push rejected); the commit stays local, and the next save or RETRY tries again |
+| `CONFLICT · PULL BY HAND` | the pull hit a conflict; the rebase was undone and automatic syncs stop. Pull in the data folder by hand, then restart the server and reload the page |
+
+The page does not reload the file after a pull. If the other machine pushed a change while this page was open, reload before you change anything, or the next save writes this page's copy over it.
 
 Data helpers, run from this folder with `python -I`:
 

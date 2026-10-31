@@ -18,5 +18,6 @@ export * from './Modal';
 export * from './Figure';
 export * from './WeightReadout';
 export * from './SaveBadge';
+export * from './SyncBadge';
 export * from './Banner';
 export * from './EmptyState';

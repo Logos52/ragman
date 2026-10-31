@@ -6,7 +6,7 @@
  *   node scripts/shots.mjs            (npm run shots)
  *
  * Starts its own Vite dev server on port 5370 (stopped on exit). Every PUT to /data/* is aborted, so the
- * real ragman-data/inventory.json and images are never written. Shots that change data first re-adopt the
+ * real ragman-data/inventory.json and images are never written, and the server runs with RAGMAN_SYNC=0. Shots that change data first re-adopt the
  * loaded file as an in-memory source (adoptInventory with { kind: 'bundled' }), so no save is attempted
  * at all; the PUT abort stays as the backstop. The failed-save shots (archive-error, window-error, inspect-error)
  * mutate on the server source on purpose: their PUT is aborted, which is exactly the error state they show. Playwright is loaded from the portable install at
@@ -43,7 +43,8 @@ process.on('SIGINT', () => { stopVite(); process.exit(130); });
 
 async function startVite() {
   vite = spawn(process.execPath, [join(root, 'node_modules', 'vite', 'bin', 'vite.js'), '--port', String(PORT), '--strictPort'], {
-    cwd: root, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, BROWSER: 'none' },
+    // RAGMAN_SYNC=0: the proof server never commits or pushes the data repo
+    cwd: root, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, BROWSER: 'none', RAGMAN_SYNC: '0' },
   });
   let log = '';
   vite.stdout.on('data', (d) => { log += d; });

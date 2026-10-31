@@ -1,12 +1,13 @@
 /**
  * Data sources and the background saver.
- *   server : GET/PUT `${base}/inventory.json`, PUT `${base}/images/<path>` (vite.config.ts / scripts/serve.mjs)
+ *   server : GET/PUT `${base}/inventory.json`, PUT `${base}/images/<path>` (vite.config.ts / scripts/serve.mjs),
+ *            GET/POST `${base}/sync` (the data repo's commit and push, scripts/sync.mjs)
  *   folder : File System Access API on the ragman-data clone; the handle is kept in IndexedDB so a reload
  *            can re-request permission with one click
  *   bundled: public build (VITE_BUILD === 'public'), frozen demo JSON, never saved
  * Saves are debounced (500 ms), coalesced and sequential: never two writes in flight.
  */
-import type { DataSource, Inventory, SaveState } from './types';
+import type { DataSource, Inventory, SaveState, SyncInfo, SyncState } from './types';
 import { detectEol, serializeInventory, type Eol } from './engine/strip';
 import { fileFromDir } from './engine/images';
 
@@ -55,16 +56,19 @@ export function bundledImageUrls(): Record<string, string> {
 
 /* ---------------- writing ---------------- */
 
-export async function writeInventory(source: DataSource, text: string): Promise<void> {
-  if (source.kind === 'bundled') return; // the public build never saves
+/** Write the file. The server answers with its sync state, returned here (null for other sources). */
+export async function writeInventory(source: DataSource, text: string): Promise<SyncInfo | null> {
+  if (source.kind === 'bundled') return null; // the public build never saves
   if (source.kind === 'server') {
     const res = await fetch(`${source.base}/inventory.json`, {
       method: 'PUT', headers: { 'Content-Type': 'application/json; charset=utf-8' }, body: text,
     });
     if (!res.ok) throw new Error(`save failed: HTTP ${res.status}`);
-    return;
+    if (!(res.headers.get('Content-Type') ?? '').includes('json')) return null;
+    try { return asSyncInfo(await res.json()); } catch { return null; }
   }
   await writeFileAt(source.handle, 'inventory.json', text);
+  return null;
 }
 
 async function writeFileAt(dir: FileSystemDirectoryHandle, relPath: string, data: string | Blob): Promise<void> {
@@ -88,6 +92,68 @@ export async function saveImage(source: DataSource, relPath: string, blob: Blob)
     await writeFileAt(source.handle, `images/${relPath}`, blob);
   }
   return relPath;
+}
+
+/* ---------------- data repo sync (server source) ---------------- */
+
+const SYNC_STATES: SyncState[] = ['off', 'idle', 'pending', 'syncing', 'synced', 'error'];
+
+/** A server answer as SyncInfo, or null when it is not one. */
+export function asSyncInfo(x: unknown): SyncInfo | null {
+  const o = x as Partial<SyncInfo> | null;
+  if (!o || typeof o !== 'object' || !SYNC_STATES.includes(o.state as SyncState)) return null;
+  return {
+    state: o.state as SyncState,
+    lastAt: typeof o.lastAt === 'string' ? o.lastAt : null,
+    message: typeof o.message === 'string' ? o.message : null,
+    unpushed: typeof o.unpushed === 'number' ? o.unpushed : 0,
+  };
+}
+
+/** GET (read) or POST (sync now) `${base}/sync`. null when the server has no sync endpoint or is unreachable. */
+export async function requestSync(base: string, method: 'GET' | 'POST' = 'GET'): Promise<SyncInfo | null> {
+  try {
+    const res = await fetch(`${base}/sync`, { method, cache: 'no-store' });
+    if (!res.ok) return null;
+    return asSyncInfo(await res.json());
+  } catch { return null; }
+}
+
+/**
+ * Keeps the sync state fresh without steady polling: reads every 5 s only while the server says pending or
+ * syncing, and once 25 s after each save (the server syncs 20 s after the last save).
+ */
+export class SyncWatcher {
+  private poll: ReturnType<typeof setTimeout> | null = null;
+  private after: ReturnType<typeof setTimeout> | null = null;
+
+  constructor(
+    private readonly read: () => Promise<SyncInfo | null>,
+    private readonly onInfo: (info: SyncInfo) => void,
+    private readonly pollMs = 5000,
+    private readonly afterSaveMs = 25000,
+  ) {}
+
+  apply(info: SyncInfo | null): void {
+    if (!info) return;
+    this.onInfo(info);
+    if (info.state === 'pending' || info.state === 'syncing') {
+      if (!this.poll) this.poll = setTimeout(() => { this.poll = null; void this.refresh(); }, this.pollMs);
+    } else if (this.poll) { clearTimeout(this.poll); this.poll = null; }
+  }
+
+  async refresh(): Promise<void> { this.apply(await this.read()); }
+
+  afterSave(): void {
+    if (this.after) clearTimeout(this.after);
+    this.after = setTimeout(() => { this.after = null; void this.refresh(); }, this.afterSaveMs);
+  }
+
+  stop(): void {
+    if (this.poll) clearTimeout(this.poll);
+    if (this.after) clearTimeout(this.after);
+    this.poll = this.after = null;
+  }
 }
 
 /* ---------------- debounced, sequential saver ---------------- */

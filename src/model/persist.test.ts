@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { Saver } from './persist';
+import { asSyncInfo, Saver, SyncWatcher } from './persist';
+import { clockTime } from '../ui/primitives/SyncBadge';
 import { fixture } from './test/fixture';
-import type { SaveState } from './types';
+import type { SaveState, SyncInfo } from './types';
 
 describe('Saver', () => {
   beforeEach(() => { vi.useFakeTimers(); });
@@ -50,5 +51,59 @@ describe('Saver', () => {
     fail = false;
     await s.flush(true);
     expect(states[states.length - 1]).toBe('saved');
+  });
+});
+
+describe('SyncWatcher', () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+  const info = (state: SyncInfo['state']): SyncInfo => ({ state, lastAt: null, message: null, unpushed: 0 });
+
+  it('reads every 5 s only while pending or syncing', async () => {
+    const answers: SyncInfo[] = [info('syncing'), info('synced')];
+    let reads = 0;
+    const seen: string[] = [];
+    const w = new SyncWatcher(async () => { reads++; return answers.shift() ?? info('synced'); }, (i) => seen.push(i.state));
+    w.apply(info('pending'));
+    await vi.advanceTimersByTimeAsync(4999);
+    expect(reads).toBe(0);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(reads).toBe(1);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(reads).toBe(2);
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(reads).toBe(2); // synced: no more polling
+    expect(seen).toEqual(['pending', 'syncing', 'synced']);
+  });
+
+  it('reads once 25 s after the last save', async () => {
+    let reads = 0;
+    const w = new SyncWatcher(async () => { reads++; return info('synced'); }, () => {});
+    w.afterSave();
+    await vi.advanceTimersByTimeAsync(10000);
+    w.afterSave();
+    await vi.advanceTimersByTimeAsync(24999);
+    expect(reads).toBe(0);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(reads).toBe(1);
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(reads).toBe(1);
+  });
+
+  it('accepts only a known sync state from the server', () => {
+    expect(asSyncInfo({ state: 'synced', lastAt: '2026-10-31T05:04:00.000Z', message: null, unpushed: 0 }))
+      .toEqual({ state: 'synced', lastAt: '2026-10-31T05:04:00.000Z', message: null, unpushed: 0 });
+    expect(asSyncInfo({ state: 'done' })).toBeNull();
+    expect(asSyncInfo('<html>')).toBeNull();
+    expect(asSyncInfo(null)).toBeNull();
+  });
+});
+
+describe('clockTime', () => {
+  it('shows local HH:MM and blank without a time', () => {
+    const d = new Date(2026, 9, 31, 9, 4);
+    expect(clockTime(d.toISOString())).toBe('09:04');
+    expect(clockTime(null)).toBe('');
+    expect(clockTime('not a time')).toBe('');
   });
 });

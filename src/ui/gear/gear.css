@@ -199,6 +199,10 @@
   border-top: 1px solid var(--line);
   background: var(--panel);
 }
+/* save and sync badges keep their full text; on a phone the carried readout gives way with an ellipsis */
+.gear-footer__state { flex: none; display: flex; align-items: center; gap: 12px; }
+.gear-footer > .rg-carried { min-width: 0; }
+.gear-footer > .rg-carried > span { overflow: hidden; text-overflow: ellipsis; }
 
 /* ---------------- container windows ---------------- */
 .gear-windows {
