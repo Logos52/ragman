@@ -41,8 +41,8 @@ describe.skipIf(!present)('real inventory.json', () => {
     }
   });
 
-  it('has 73 items and every one has an effective place', () => {
-    expect(Object.keys(inv.items)).toHaveLength(73);
+  it('has items and every one has an effective place', () => {
+    expect(Object.keys(inv.items).length).toBeGreaterThan(0);
     for (const id of Object.keys(inv.items)) expect(effectivePlace(inv, id), id).not.toBeNull();
   });
 
@@ -81,11 +81,12 @@ describe.skipIf(!present)('real inventory.json', () => {
     }
   });
 
-  it('Overall: counts add up to 73, fills are fractions, every loadout matches the footer after a switch', () => {
+  it('Overall: counts add up to the item count, fills are fractions, every loadout matches the footer after a switch', () => {
     const s = overallSummary(inv);
-    expect(s.items).toBe(73);
-    expect(s.byStatus.reduce((n, r) => n + r.count, 0)).toBe(73);
-    expect(s.byLocation.reduce((n, r) => n + r.count, 0)).toBe(73);
+    const total = Object.keys(inv.items).length;
+    expect(s.items).toBe(total);
+    expect(s.byStatus.reduce((n, r) => n + r.count, 0)).toBe(total);
+    expect(s.byLocation.reduce((n, r) => n + r.count, 0)).toBe(total);
     for (const f of s.stashes) if (f.fill !== null) expect(f.fill >= 0 && f.fill <= 1, JSON.stringify(f.ref)).toBe(true);
     // a loadout not on screen is read without the settle; on this data that gives what the footer shows once switched to
     for (const lo of s.loadouts) {

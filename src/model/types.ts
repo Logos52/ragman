@@ -59,6 +59,7 @@ export interface Item {
   location?: LocationName;
   size?: string | null;
   color?: string;
+  shortName?: string; // the owner's own short name, shown in the Table view
   footprint?: Cells | null; // null draws as 1x1
   weight_g?: number | null;
   /** weight_g is a guesstimate (typed in from a similar item or a hunch), not a scale or spec figure. Absent = measured. */

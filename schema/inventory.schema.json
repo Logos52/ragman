@@ -76,6 +76,7 @@
         "location": { "type": "string", "description": "one of settings.locations" },
         "size": { "type": ["string", "null"] },
         "color": { "type": "string", "description": "the colorway as the maker names it; distinguishes duplicates" },
+        "shortName": { "type": "string", "description": "the owner's own short name, shown in the Table view; the official name stays in name" },
         "footprint": { "oneOf": [{ "$ref": "#/$defs/cells" }, { "type": "null" }], "description": "null draws as 1x1" },
         "weight_g": { "type": ["number", "null"], "description": "from the maker's spec or a kitchen scale, or a guesstimate when weightEstimated is true; null is counted as unweighed" },
         "weightEstimated": { "type": "boolean", "description": "weight_g is a guesstimate (from a similar item or a hunch), not measured; readouts that include it show ~ and a count; absent = measured" },
